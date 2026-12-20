@@ -48,6 +48,12 @@ host's native architecture. It rejects an incorrect archive checksum, builds
 this exact recipe, checks provenance labels, starts a fresh loopback-only server
 and exercises synthetic H.264/HEVC video-copy plus six-channel AAC conversion
 through real fMP4 HLS fragments, with compatible AAC as a direct-play control.
+The iPhone compatibility cases also require AAC-LC stereo from the selected
+E-AC-3 and HE-AAC tracks and exercise the audio-transcoding permission check.
+
+For the release gate, set `PUBLISHED_IMAGE` to the GHCR image tag and digest
+and use the matching Web tag and provenance inputs. This runs the same media
+checks directly against the published image without rebuilding it.
 It retains sanitized results/runtime identity and removes its containers,
 candidate image, private builder cache and scratch configuration on exit. It
 never mounts production config/media, publishes an image or modifies Kubernetes.
