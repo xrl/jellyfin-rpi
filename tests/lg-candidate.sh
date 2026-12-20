@@ -2,7 +2,6 @@
 # Local-only candidate gate. Never mounts production config/media or publishes an image.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-: "${WEB_ASSET_DIR:?directory containing source-owner-built jellyfin-web-dist.tar.gz}"
 : "${WEB_SHA256:?reviewed archive checksum}"
 : "${WEB_SOURCE_COMMIT:?web source commit}"
 : "${WEB_NODE_VERSION:?producer Node version}"
@@ -45,30 +44,41 @@ cleanup() {
 }
 trap cleanup EXIT
 
-docker volume create --label campaign=dekopon --name "$BUILDER-cache" >/dev/null
-docker run -d --platform "$PLATFORM" --privileged --label campaign=dekopon --name "$BUILDER" \
-  -p 127.0.0.1:12359:1234 -v "$BUILDER-cache:/var/lib/buildkit" "$BUILDKIT" --addr tcp://0.0.0.0:1234 >/dev/null
-docker buildx create --driver remote --name "$BUILDER" tcp://127.0.0.1:12359 >/dev/null
-ready=0
-for attempt in $(seq 1 30); do
-  if docker buildx inspect --bootstrap "$BUILDER" >/dev/null 2>&1; then ready=1; break; fi
-  sleep 2
-done
-[ "$ready" -eq 1 ] || { echo 'Dedicated builder did not become ready' >&2; exit 1; }
+if [ -n "${PUBLISHED_IMAGE:-}" ]; then
+  if ! [[ "$PUBLISHED_IMAGE" =~ ^ghcr\.io/xrl/jellyfin-rpi:[^@]+@sha256:[a-f0-9]{64}$ ]]; then
+    echo 'PUBLISHED_IMAGE must identify a published Jellyfin image by tag and digest' >&2
+    exit 1
+  fi
+  docker pull --platform "$PLATFORM" "$PUBLISHED_IMAGE"
+  docker tag "$PUBLISHED_IMAGE" "$IMAGE"
+else
+  : "${WEB_ASSET_DIR:?directory containing source-owner-built jellyfin-web-dist.tar.gz}"
+  docker volume create --label campaign=dekopon --name "$BUILDER-cache" >/dev/null
+  docker run -d --platform "$PLATFORM" --privileged --label campaign=dekopon --name "$BUILDER" \
+    -p 127.0.0.1:12359:1234 -v "$BUILDER-cache:/var/lib/buildkit" "$BUILDKIT" --addr tcp://0.0.0.0:1234 >/dev/null
+  docker buildx create --driver remote --name "$BUILDER" tcp://127.0.0.1:12359 >/dev/null
+  ready=0
+  for attempt in $(seq 1 30); do
+    if docker buildx inspect --bootstrap "$BUILDER" >/dev/null 2>&1; then ready=1; break; fi
+    sleep 2
+  done
+  [ "$ready" -eq 1 ] || { echo 'Dedicated builder did not become ready' >&2; exit 1; }
 
-build() {
-  docker buildx build --builder "$BUILDER" --platform "$PLATFORM" --label campaign=dekopon \
-    -f Dockerfile.lg-candidate --build-context "web-asset=$WEB_ASSET_DIR" \
-    --build-arg "WEB_TAG=$WEB_TAG" --build-arg "WEB_SHA256=$1" --build-arg "WEB_SOURCE_COMMIT=$WEB_SOURCE_COMMIT" \
-    --build-arg "WEB_NODE_VERSION=$WEB_NODE_VERSION" --build-arg "WEB_LOCK_SHA256=$WEB_LOCK_SHA256" \
-    --load -t "$IMAGE" .
-}
-# A valid-length but wrong digest must fail during checksum verification, not elsewhere.
-if build "$(printf '%064d' 0)" > "$LG_CANDIDATE_RESULTS/checksum-negative.log" 2>&1; then
-  echo 'ERROR: incorrect web checksum was accepted' >&2; exit 1
+  build() {
+    docker buildx build --builder "$BUILDER" --platform "$PLATFORM" --label campaign=dekopon \
+      -f Dockerfile.lg-candidate --build-context "web-asset=$WEB_ASSET_DIR" \
+      --build-arg "WEB_TAG=$WEB_TAG" --build-arg "WEB_SHA256=$1" --build-arg "WEB_SOURCE_COMMIT=$WEB_SOURCE_COMMIT" \
+      --build-arg "WEB_NODE_VERSION=$WEB_NODE_VERSION" --build-arg "WEB_LOCK_SHA256=$WEB_LOCK_SHA256" \
+      --load -t "$IMAGE" .
+  }
+  # A valid-length but wrong digest must fail during checksum verification, not elsewhere.
+  if build "$(printf '%064d' 0)" > "$LG_CANDIDATE_RESULTS/checksum-negative.log" 2>&1; then
+    echo 'ERROR: incorrect web checksum was accepted' >&2; exit 1
+  fi
+  grep -q 'FAILED' "$LG_CANDIDATE_RESULTS/checksum-negative.log"
+  build "$WEB_SHA256"
 fi
-grep -q 'FAILED' "$LG_CANDIDATE_RESULTS/checksum-negative.log"
-build "$WEB_SHA256"
+[ "$(docker image inspect "$IMAGE" --format '{{.Os}}/{{.Architecture}}')" = "$PLATFORM" ]
 docker image inspect "$IMAGE" --format '{{json .Config.Labels}}' > "$SCRATCH/image-labels.json"
 export CANDIDATE_IMAGE="$IMAGE" SMOKE_DIR="$SCRATCH"
 python3 - <<'PY'
